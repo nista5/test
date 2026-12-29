@@ -1,50 +1,117 @@
 
-import requests
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+import os
 import json
-import re
-import time
-from urllib.parse import quote
+import requests
+from pathlib import Path
 
-PORTAL = "http://line.tivi-one.net/"
-MAC = "00:1A:79:1D:12:35"
+API_URL = os.getenv("IPTV_API_URL", "")
+API_TOKEN = os.getenv("IPTV_API_TOKEN", "")
 
-BASE = PORTAL.rstrip("/") + "/server/load.php"
+OUTPUT_DIR = Path("output")
+OUTPUT_DIR.mkdir(exist_ok=True)
 
-session = requests.Session()
+M3U_FILE = OUTPUT_DIR / "playlist.m3u"
+JSON_FILE = OUTPUT_DIR / "channels.json"
 
-session.headers.update({
-    "User-Agent": "Mozilla/5.0",
-    "Referer": PORTAL,
-    "Accept": "*/*",
-    "Cookie": f"mac={MAC}; stb_lang=en; timezone=Asia/Dhaka"
-})
 
-def api(action, **params):
-    data = {
-        "type": "stb",
-        "action": action,
-        "JsHttpRequest": "1-xml"
+def get_channels():
+
+    if not API_URL:
+        raise ValueError("IPTV_API_URL is not configured")
+
+    headers = {
+        "Accept": "application/json"
     }
-    data.update(params)
 
-    response = session.get(BASE, params=data, timeout=20)
+    if API_TOKEN:
+        headers["Authorization"] = f"Bearer {API_TOKEN}"
+
+    response = requests.get(
+        API_URL,
+        headers=headers,
+        timeout=30
+    )
+
     response.raise_for_status()
-    return response.json()
+
+    data = response.json()
+
+    if isinstance(data, dict):
+        channels = data.get("channels", [])
+    elif isinstance(data, list):
+        channels = data
+    else:
+        raise ValueError("Invalid API response")
+
+    return channels
+
+
+def create_playlist(channels):
+
+    valid_channels = []
+
+    for channel in channels:
+
+        name = str(channel.get("name", "")).strip()
+        url = str(channel.get("url", "")).strip()
+
+        if not name or not url:
+            continue
+
+        if not url.startswith(("http://", "https://")):
+            continue
+
+        valid_channels.append({
+            "name": name,
+            "url": url,
+            "logo": channel.get("logo", ""),
+            "group": channel.get("group", "Live TV")
+        })
+
+    with open(M3U_FILE, "w", encoding="utf-8") as file:
+
+        file.write("#EXTM3U\n")
+
+        for channel in valid_channels:
+
+            name = channel["name"]
+            url = channel["url"]
+            logo = channel["logo"]
+            group = channel["group"]
+
+            file.write(
+                f'#EXTINF:-1 tvg-logo="{logo}" '
+                f'group-title="{group}",{name}\n'
+            )
+
+            file.write(url + "\n")
+
+    with open(JSON_FILE, "w", encoding="utf-8") as file:
+        json.dump(
+            valid_channels,
+            file,
+            indent=2,
+            ensure_ascii=False
+        )
+
+    return len(valid_channels)
+
 
 def main():
-    print("[*] Checking portal connection...")
 
-    try:
-        response = session.get(PORTAL, timeout=20)
-        print("[+] Portal reachable:", response.status_code)
-    except Exception as e:
-        print("[-] Connection error:", e)
-        return
+    print("Starting IPTV Playlist Exporter...")
 
-    print("[*] This portal may require authorized authentication.")
-    print("[*] A MAC address alone does not provide access.")
+    channels = get_channels()
 
-    print("[+] Connection check completed.")
+    total = create_playlist(channels)
+
+    print(f"Total exported channels: {total}")
+    print(f"Playlist: {M3U_FILE}")
+    print(f"JSON: {JSON_FILE}")
+
 
 if __name__ == "__main__":
     main()
